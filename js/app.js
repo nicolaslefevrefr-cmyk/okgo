@@ -2,14 +2,13 @@
   'use strict';
 
   /* ---------- Constants ---------- */
-  // Column ids stay "neg" / "neu" / "pos" so that JSON files remain compatible with earlier versions.
-  const COLS = [
-    { id: 'neg', label: 'Negative', short: 'Negative' },
-    { id: 'neu', label: 'Neutral', short: 'Neutral' },
-    { id: 'pos', label: 'Positive', short: 'Positive' },
-  ];
-  const IDX = { neg: 0, neu: 1, pos: 2 };
-  const colShort = (id) => (COLS.find((c) => c.id === id) || COLS[1]).short.toLowerCase();
+  // Two option columns (left / right) and an optional neutral column in the middle.
+  // Earlier versions used the ids "neg" / "neu" / "pos": they are migrated on load.
+  const IDS = ['left', 'neutral', 'right'];
+  const LEGACY_IDS = { neg: 'left', neu: 'neutral', pos: 'right' };
+  const DEFAULT_NAMES = { left: 'Option A', neutral: 'Neutral', right: 'Option B' };
+  const LEGACY_NAMES = { left: 'Negative', neutral: 'Neutral', right: 'Positive' };
+  const MAX_NAME = 40;
 
   const STORE_KEY = 'pour-contre-ia.v1';
   const OLD_KEY = 'pour-contre.v1'; // version without AI: data is picked up on first launch
@@ -60,7 +59,13 @@
   /* ---------- Project state ---------- */
   let state = load() || blank();
 
-  function blank() { return { title: 'My project', description: '', context: '', items: [], analysis: null }; }
+  function blank() {
+    return {
+      title: 'My project', description: '', context: '',
+      columns: { ...DEFAULT_NAMES, showNeutral: false },
+      items: [], analysis: null,
+    };
+  }
 
   function load() {
     try {
@@ -72,19 +77,21 @@
     try { localStorage.setItem(STORE_KEY, JSON.stringify(state)); } catch (e) { /* storage unavailable */ }
   }
 
+  const toColId = (v) => (IDS.includes(v) ? v : LEGACY_IDS[v] || null);
+
   function normalise(d) {
     if (!d || typeof d !== 'object' || !Array.isArray(d.items)) {
       throw new Error('Invalid format: the "items" list is missing.');
     }
-    const valid = (v) => COLS.some((c) => c.id === v);
     const seen = new Set();
     const items = d.items.map((it, i) => {
       if (!it || typeof it.text !== 'string') throw new Error('Point #' + (i + 1) + ' is invalid.');
-      const column = valid(it.column) ? it.column : 'neu';
+      const column = toColId(it.column) || 'neutral';
       let reply = null;
       if (it.reply && typeof it.reply === 'object') {
         const text = typeof it.reply.text === 'string' ? it.reply.text : '';
-        const to = valid(it.reply.to) && it.reply.to !== column ? it.reply.to : null;
+        const dest = toColId(it.reply.to);
+        const to = dest && dest !== column ? dest : null;
         if (text || to) reply = { text, to };
       }
       let id = typeof it.id === 'string' && it.id ? it.id : uid();
@@ -92,10 +99,21 @@
       seen.add(id);
       return { id, text: it.text, column, reply };
     });
+
+    // Files from earlier versions have no "columns": keep their "Negative / Neutral / Positive" names.
+    const rc = d.columns && typeof d.columns === 'object' ? d.columns : null;
+    const base = rc ? DEFAULT_NAMES : LEGACY_NAMES;
+    const name = (k) => (rc && typeof rc[k] === 'string' && rc[k].trim() ? rc[k].trim().slice(0, MAX_NAME) : base[k]);
+    const usesNeutral = items.some((it) => it.column === 'neutral' || (it.reply && it.reply.to === 'neutral'));
+
     return {
       title: typeof d.title === 'string' ? d.title : 'My project',
       description: typeof d.description === 'string' ? d.description : '',
       context: typeof d.context === 'string' ? d.context : '',
+      columns: {
+        left: name('left'), neutral: name('neutral'), right: name('right'),
+        showNeutral: rc ? !!rc.showNeutral || usesNeutral : true,
+      },
       items,
       analysis: sanitizeAnalysis(d.analysis, items),
     };
@@ -104,6 +122,11 @@
   const findItem = (id) => state.items.find((it) => it.id === id);
   const destOf = (it) => (it.reply && it.reply.to && it.reply.to !== it.column ? it.reply.to : null);
   const finalCol = (it) => destOf(it) || it.column;
+
+  const colName = (id) => String(state.columns[id] || '').trim() || DEFAULT_NAMES[id];
+  const neutralUsed = () => state.items.some((it) => it.column === 'neutral' || (it.reply && it.reply.to === 'neutral'));
+  const neutralVisible = () => state.columns.showNeutral || neutralUsed();
+  const visibleCols = () => (neutralVisible() ? IDS : ['left', 'right']);
 
   /* ---------- Board rendering ---------- */
   const board = $('#board');
@@ -114,44 +137,70 @@
     return m;
   }
 
+  function headFor(id, counts) {
+    return h('div', { class: 'head', 'data-col': id },
+      h('input', {
+        class: 'label-input', type: 'text', value: colName(id), maxlength: String(MAX_NAME),
+        spellcheck: 'false', autocomplete: 'off',
+        'aria-label': 'Column name', title: 'Click to rename this column',
+        oninput: (e) => { state.columns[id] = e.target.value; save(); renderSummary(); },
+        onchange: (e) => {
+          state.columns[id] = e.target.value.trim() || DEFAULT_NAMES[id];
+          e.target.value = state.columns[id];
+          save(); renderSummary();
+        },
+        onkeydown: (e) => { if (e.key === 'Enter') e.target.blur(); },
+      }),
+      h('span', { class: 'count' }, String(counts[id])),
+      id === 'neutral' && !neutralUsed() && h('button', {
+        class: 'hide', type: 'button', 'aria-label': 'Hide the neutral column', title: 'Hide the neutral column',
+        onclick: () => { state.columns.showNeutral = false; save(); render(); },
+      }, '–'),
+      h('button', {
+        class: 'add', type: 'button',
+        'aria-label': 'Add a point to “' + colName(id) + '”',
+        onclick: () => openEditor(null, id),
+      }, '+'));
+  }
+
   function render() {
     $('#appTitle').textContent = state.title || 'Pros / Cons';
     document.title = (state.title ? state.title + ' – ' : '') + 'Pros / Cons AI';
 
-    const counts = { neg: 0, neu: 0, pos: 0 };
+    const cols = visibleCols();
+    board.style.setProperty('--n', String(cols.length));
+
+    const counts = { left: 0, neutral: 0, right: 0 };
     state.items.forEach((it) => counts[it.column]++);
     const flags = flagged();
 
-    const heads = h('div', { class: 'heads' },
-      COLS.map((c) => h('div', { class: 'head', 'data-col': c.id },
-        h('span', { class: 'label' }, c.label),
-        h('span', { class: 'count' }, String(counts[c.id])),
-        h('button', {
-          class: 'add', type: 'button',
-          'aria-label': 'Add a ' + c.short.toLowerCase() + ' point',
-          onclick: () => openEditor(null, c.id),
-        }, '+'))));
+    const heads = h('div', { class: 'heads' }, cols.map((id) => headFor(id, counts)));
+
+    const toggle = neutralVisible() ? null : h('button', {
+      class: 'neutral-toggle', type: 'button',
+      onclick: () => { state.columns.showNeutral = true; save(); render(); },
+    }, '+ Neutral column');
 
     const body = state.items.length
-      ? state.items.map((it, i) => rowFor(it, i, flags.has(it.id)))
+      ? state.items.map((it, i) => rowFor(it, i, flags.has(it.id), cols))
       : [h('div', { class: 'empty' },
-          h('p', {}, 'No points yet. Add one with the + button of a column.'),
+          h('p', {}, 'No points yet. Name the two columns after your two options (click their titles), then add points with the + buttons: each point goes under the option it argues for.'),
           h('button', { class: 'btn', type: 'button', onclick: loadSample }, 'Load an example'))];
 
-    board.replaceChildren(heads, ...body);
+    board.replaceChildren(...[heads, toggle, ...body].filter(Boolean));
     renderSummary();
   }
 
-  function rowFor(it, index, isFlagged) {
+  function rowFor(it, index, isFlagged, cols) {
     const row = h('div', { class: 'row', 'data-index': index });
-    const cells = COLS.map((c) => h('div', { class: 'cell', 'data-col': c.id }));
+    const cells = cols.map((id) => h('div', { class: 'cell', 'data-col': id }));
 
-    cells[IDX[it.column]].append(mainCard(it, isFlagged));
+    cells[cols.indexOf(it.column)].append(mainCard(it, isFlagged));
 
     const to = destOf(it);
     if (to) {
-      cells[IDX[to]].append(replyCard(it, to));
-      const a = IDX[it.column], b = IDX[to];
+      cells[cols.indexOf(to)].append(replyCard(it, to));
+      const a = cols.indexOf(it.column), b = cols.indexOf(to);
       const lo = Math.min(a, b), hi = Math.max(a, b);
       const arrow = h('div', { class: 'arrow ' + (b > a ? 'right' : 'left'), 'data-col': to, 'aria-hidden': 'true' });
       arrow.style.left = 'calc(' + lo + ' * (var(--w) + var(--g)) + var(--w))';
@@ -202,12 +251,12 @@
   }
 
   function renderSummary() {
-    const start = { neg: 0, neu: 0, pos: 0 }, end = { neg: 0, neu: 0, pos: 0 };
+    const start = { left: 0, neutral: 0, right: 0 }, end = { left: 0, neutral: 0, right: 0 };
     state.items.forEach((it) => { start[it.column]++; end[finalCol(it)]++; });
-    $('#summary').replaceChildren(...COLS.map((c) =>
-      h('div', { class: 'line', 'data-col': c.id },
-        h('span', { class: 'grow' }, c.label),
-        h('b', {}, start[c.id] === end[c.id] ? String(start[c.id]) : start[c.id] + ' → ' + end[c.id]))));
+    $('#summary').replaceChildren(...visibleCols().map((id) =>
+      h('div', { class: 'line', 'data-col': id },
+        h('span', { class: 'grow' }, colName(id)),
+        h('b', {}, start[id] === end[id] ? String(start[id]) : start[id] + ' → ' + end[id]))));
   }
 
   /* ---------- Drag and drop (mouse) ---------- */
@@ -253,7 +302,7 @@
     const it = id ? findItem(id) : null;
     ed = it
       ? { id, text: it.text, column: it.column, replyText: it.reply ? it.reply.text : '', to: it.reply ? it.reply.to : null, index: state.items.indexOf(it) }
-      : { id: null, text: '', column: col || 'neu', replyText: '', to: null, index: state.items.length };
+      : { id: null, text: '', column: col || 'left', replyText: '', to: null, index: state.items.length };
     $('#editorTitle').textContent = it ? 'Edit point' : 'New point';
     $('#edText').value = ed.text;
     $('#edReply').value = ed.replyText;
@@ -279,6 +328,7 @@
       h('button', {
         type: 'button',
         role: 'radio',
+        title: o.label,
         'aria-checked': String(o.id === value),
         class: o.id === value ? 'active' : '',
         'data-col': o.col || false,
@@ -288,7 +338,7 @@
 
   function renderEditorControls() {
     segButtons($('#edCol'),
-      COLS.map((c) => ({ id: c.id, col: c.id, label: c.short })),
+      IDS.map((id) => ({ id, col: id, label: colName(id) })),
       ed.column,
       (id) => {
         syncDraft();
@@ -297,9 +347,8 @@
         renderEditorControls();
       });
 
-    const others = COLS.filter((c) => c.id !== ed.column);
     segButtons($('#edTo'),
-      [{ id: null, label: 'Stays here' }, ...others.map((c) => ({ id: c.id, col: c.id, label: c.short }))],
+      [{ id: null, label: 'Stays here' }, ...IDS.filter((id) => id !== ed.column).map((id) => ({ id, col: id, label: colName(id) }))],
       ed.to,
       (id) => { syncDraft(); ed.to = id; renderEditorControls(); });
 
@@ -335,6 +384,7 @@
 
     const to = ed.to && ed.to !== ed.column ? ed.to : null;
     const item = { id: ed.id || uid(), text, column: ed.column, reply: replyText || to ? { text: replyText, to } : null };
+    if (ed.column === 'neutral' || to === 'neutral') state.columns.showNeutral = true;
 
     if (ed.id) {
       const old = findItem(ed.id);
@@ -400,8 +450,8 @@
 
   $('#exportBtn').addEventListener('click', () => {
     const data = {
-      app: 'pour-contre', version: 3, title: state.title, description: state.description, context: state.context,
-      exportedAt: new Date().toISOString(), items: state.items, analysis: state.analysis,
+      app: 'pour-contre', version: 4, title: state.title, description: state.description, context: state.context,
+      columns: state.columns, exportedAt: new Date().toISOString(), items: state.items, analysis: state.analysis,
     };
     const blob = new Blob([JSON.stringify(data, null, 2)], { type: 'application/json' });
     const url = URL.createObjectURL(blob);
@@ -435,16 +485,18 @@
     if (state.items.length && !confirm('Replace the current content with the example?')) return;
     const mk = (text, column, reply) => ({ id: uid(), text, column, reply: reply || null });
     state = {
-      title: 'Remote work 2 days a week',
-      description: 'A 60-person company currently works fully on site. Leadership wants to offer hybrid work to improve retention and hiring, without hurting collaboration or customer service.',
-      context: 'Should we move the team to 2 remote days per week starting in January? Options: status quo, 2 days, 3 days.',
+      title: 'Leave the US or stay?',
+      description: 'We have lived in the US for eight years, with a stable job and a good network. A move to Europe is tempting for family and quality-of-life reasons, but it would mean starting over professionally.',
+      context: 'Should we relocate to Europe within two years, or stay in the US? Each point is placed under the option it argues for.',
+      columns: { left: 'Leave', neutral: 'Neutral', right: 'Stay', showNeutral: true },
       items: [
-        mk('Less team cohesion', 'neg', { text: 'Two shared on-site days for everyone.', to: 'neu' }),
-        mk('Cost of home office equipment', 'neg', { text: 'Budget already planned, amortized over 3 years.', to: 'pos' }),
-        mk('Remote management is more demanding', 'neg', { text: 'Manager training planned for the first quarter.', to: null }),
-        mk('Impact on office space', 'neu', { text: 'Fewer desks needed: subletting is possible.', to: 'pos' }),
-        mk('Attractiveness for recruiting', 'pos'),
-        mk('Less commuting time for the team', 'pos', { text: 'Provided the right to disconnect is clearly framed.', to: 'neu' }),
+        mk('Closer to family', 'left', { text: 'Flights are affordable; long regular visits are possible from the US too.', to: 'neutral' }),
+        mk('More vacation days and a better work-life balance', 'left'),
+        mk('Lower healthcare risk', 'left', { text: 'Only true if the new employer’s coverage is comparable.', to: 'neutral' }),
+        mk('Stable job and salary', 'right', { text: 'Could be negotiated as remote work from Europe.', to: 'left' }),
+        mk('Strong professional network in the US', 'right'),
+        mk('Language barrier', 'right', { text: 'Language classes can start now: two years is enough.', to: 'left' }),
+        mk('Housing market uncertainty on both sides', 'neutral'),
       ],
       analysis: null,
     };
@@ -547,17 +599,17 @@
       h('div', { class: 'bar' }, fill), h('ol', { class: 'steps' }, items), elapsed);
 
     const t0 = Date.now();
-    let active = 0, stageStart = t0, state_ = 'running';
+    let active = 0, stageStart = t0, phase = 'running';
 
     function paint() {
       items.forEach((li, i) => {
-        if (state_ === 'done') li.className = 'done';
+        if (phase === 'done') li.className = 'done';
         else if (i < active) li.className = 'done';
-        else if (i === active) li.className = state_ === 'failed' ? 'failed' : 'active';
+        else if (i === active) li.className = phase === 'failed' ? 'failed' : 'active';
         else li.className = 'todo';
       });
       let pct;
-      if (state_ === 'done') pct = 100;
+      if (phase === 'done') pct = 100;
       else {
         // While waiting for the model the bar creeps forward so that it never looks frozen.
         const frac = active === WAIT_STAGE ? 1 - Math.exp(-((Date.now() - stageStart) / 1000) / 20) : 0.4;
@@ -573,9 +625,9 @@
 
     return {
       el,
-      set(i) { if (state_ === 'running' && i > active) { active = i; stageStart = Date.now(); paint(); } },
-      done() { state_ = 'done'; clearInterval(timer); el.classList.remove('running'); paint(); },
-      fail() { state_ = 'failed'; clearInterval(timer); el.classList.add('failed'); paint(); },
+      set(i) { if (phase === 'running' && i > active) { active = i; stageStart = Date.now(); paint(); } },
+      done() { phase = 'done'; clearInterval(timer); el.classList.remove('running'); paint(); },
+      fail() { phase = 'failed'; clearInterval(timer); el.classList.add('failed'); paint(); },
       cancel() { clearInterval(timer); },
     };
   }
@@ -722,14 +774,14 @@
 
   /* ---------- Global analysis ---------- */
   function signature() {
-    const s = JSON.stringify([state.description, state.context,
+    const s = JSON.stringify([state.description, state.context, IDS.map(colName),
       state.items.map((i) => [i.text, i.column, i.reply && [i.reply.text, i.reply.to]])]);
     let hsh = 5381;
     for (let i = 0; i < s.length; i++) hsh = ((hsh << 5) + hsh + s.charCodeAt(i)) | 0;
     return String(hsh);
   }
 
-  // Also reads the French keys written by the previous version, so that older exports still load.
+  // Also reads the keys of previous versions, so that older exports still load.
   function sanitizeAnalysis(a, items) {
     if (!a || typeof a !== 'object') return null;
     const str = (v) => (typeof v === 'string' ? v.trim() : '');
@@ -743,13 +795,9 @@
           .slice(0, 5).map((p) => ({ id: p.id, advice: str(p.advice || p.conseil) }))
       : [];
 
-    const v = str(a.verdict).toLowerCase();
-    const verdict = v.startsWith('favor') ? 'favorable'
-      : (v.startsWith('unfav') || v.startsWith('défav') || v.startsWith('defav')) ? 'unfavorable'
-      : (v.startsWith('mix') || v.startsWith('mitig')) ? 'mixed' : 'insufficient';
-
+    const l = str(a.leaning).toLowerCase();
     const out = {
-      verdict,
+      leaning: ['left', 'right', 'balanced', 'insufficient'].includes(l) ? l : '', // '' = analysis from an older version
       summary: str(pick('summary', 'synthese')),
       recommendation: str(pick('recommendation', 'recommandation')),
       items_to_detail: pts,
@@ -762,10 +810,18 @@
 
   const clip = (s, n) => (s.length > n ? s.slice(0, n - 1) + '…' : s);
 
+  // Accepts "left"/"neutral"/"right" as well as the column names the user chose.
+  function colFromAnswer(v) {
+    if (typeof v !== 'string') return null;
+    const s = v.trim().toLowerCase();
+    if (IDS.includes(s)) return s;
+    return IDS.find((id) => colName(id).toLowerCase() === s) || null;
+  }
+
   function describeItems(items, focusId) {
     return items.slice(0, 60).map((it, i) => {
       const to = destOf(it);
-      const col = '[' + colShort(it.column) + (to ? ' → ' + colShort(to) : '') + ']';
+      const col = '[' + colName(it.column) + (to ? ' → ' + colName(to) : '') + ']';
       const rep = it.reply && it.reply.text ? ' | Reply: ' + clip(it.reply.text, 400) : '';
       const mark = focusId && it.id === focusId ? ' (POINT TO EVALUATE)' : '';
       return 'P' + (i + 1) + ' ' + col + mark + ' ' + clip(it.text, 400) + rep;
@@ -773,25 +829,32 @@
   }
 
   function projectHeader() {
+    const neutral = neutralVisible() ? '; neutral column = "' + colName('neutral') + '"' : '; no neutral column is used';
     return 'Title: ' + (state.title || '(untitled)') + '\n' +
       'Project description: ' + (state.description.trim() || '(not provided)') + '\n' +
-      'Decision to make / options: ' + (state.context.trim() || '(not provided)');
+      'Decision to make: ' + (state.context.trim() || '(not provided)') + '\n' +
+      'Options compared: LEFT = "' + colName('left') + '"; RIGHT = "' + colName('right') + '"' + neutral;
   }
 
+  const BOARD_EXPLANATION =
+    'The user is comparing two options on a board with two main columns, one per option (LEFT and RIGHT, named in the input), ' +
+    'plus an optional neutral column. Each point is an argument placed in the column of the option it supports; ' +
+    'the neutral column holds points that favor neither option or are mere facts. ' +
+    'A point may have a reply that weakens, reinforces or reframes it and moves it to another column ' +
+    '(written "[initial column → column after reply]"): the column after the reply is its effective placement. ';
+
   const SYSTEM_GLOBAL =
-    'You are a decision-support advisor: concise, honest and concrete. ' +
-    'The user is building a pros/cons board with three columns (negative, neutral, positive). ' +
-    'Each point has an initial column; it may have a reply that softens or reinforces it and moves it to another column ' +
-    '(written "[initial → after reply]"): the column after the reply is its effective rating. ' +
+    'You are a decision-support advisor: concise, honest and concrete. ' + BOARD_EXPLANATION +
     'Use the project description and the decision to make to judge what matters. ' +
-    'Analyze the whole board with judgment instead of just restating the list. ' +
+    'Analyze the whole board with judgment: weigh the points instead of just counting them or restating the list. ' +
     'Spot points that are too vague to be usable (for example no figure, no deadline, no precise cause) and say how to detail them. ' +
     'Point out blind spots (important dimensions missing from the board). ' +
-    'Say which path or option looks best given these elements, with its conditions; if the input is insufficient, say so clearly. ' +
+    'Say which option looks best given these elements, and under which conditions; if the input is balanced or insufficient, say so clearly. ' +
+    'Refer to the options by their names. ' +
     'Answer in English, ONLY with a valid JSON object and no surrounding text, with exactly these keys: ' +
-    '"verdict" ("favorable" | "mixed" | "unfavorable" | "insufficient"), ' +
+    '"leaning" ("left" | "right" | "balanced" | "insufficient": the option that looks best), ' +
     '"summary" (2 to 4 sentences), ' +
-    '"recommendation" (2 to 4 sentences: the path that looks best, and its conditions), ' +
+    '"recommendation" (2 to 4 sentences: which option looks best and its conditions), ' +
     '"items_to_detail" (array of at most 5 objects {"ref": "P3", "advice": "what should be made more precise"}), ' +
     '"blind_spots" (array of at most 4 strings), ' +
     '"questions" (array of at most 3 strings to refine the decision). ' +
@@ -822,6 +885,8 @@
         id: refs.get(String(p && (p.ref || p.id)).trim().toUpperCase()) || null,
         advice: p && p.advice,
       })).filter((p) => p.id);
+      const lean = String(data.leaning || '').trim().toLowerCase();
+      data.leaning = ['balanced', 'insufficient'].includes(lean) ? lean : (colFromAnswer(data.leaning) === 'neutral' ? 'balanced' : colFromAnswer(data.leaning)) || 'insufficient';
 
       const analysis = sanitizeAnalysis({ ...data, model: currentCfg().model, at: new Date().toISOString(), sig: signature() }, state.items);
       if (!analysis) throw new Error('Unexpected response from the model (no summary). Try again, or pick another model.');
@@ -859,21 +924,25 @@
 
     if (!a) {
       if (aiReady()) {
-        nodes.push(h('p', { class: 'hint' }, 'The AI reads the whole board and gives an overall opinion: points that need more detail, blind spots, and the path that looks best.'), runBtn);
+        nodes.push(h('p', { class: 'hint' }, 'The AI reads the whole board and weighs your two options: which one looks best, points that need more detail, and blind spots.'), runBtn);
       }
       body.replaceChildren(...nodes);
       return;
     }
 
-    const VCLASS = { favorable: 'favorable', unfavorable: 'unfavorable', mixed: 'mixed', insufficient: 'insufficient' };
-    const VLABEL = { favorable: 'Leaning favorable', unfavorable: 'Leaning unfavorable', mixed: 'Mixed', insufficient: 'Not enough input' };
-    nodes.push(h('div', { class: 'verdict' }, h('span', { class: 'chip ' + VCLASS[a.verdict] }, VLABEL[a.verdict])));
+    const LABEL = {
+      left: 'Leaning toward “' + colName('left') + '”',
+      right: 'Leaning toward “' + colName('right') + '”',
+      balanced: 'Balanced',
+      insufficient: 'Not enough input',
+    };
+    if (a.leaning) nodes.push(h('div', { class: 'verdict' }, h('span', { class: 'chip ' + a.leaning }, LABEL[a.leaning])));
 
-    if (a.sig && a.sig !== signature()) {
+    if (!a.sig || a.sig !== signature()) {
       nodes.push(h('div', { class: 'note stale' }, 'The board has changed since this analysis: re-run it to update.'));
     }
     if (a.summary) nodes.push(h('h3', {}, 'Summary'), h('p', {}, a.summary));
-    if (a.recommendation) nodes.push(h('h3', {}, 'Path that looks best'), h('p', {}, a.recommendation));
+    if (a.recommendation) nodes.push(h('h3', {}, 'Option that looks best'), h('p', {}, a.recommendation));
 
     if (a.items_to_detail.length) {
       nodes.push(h('h3', {}, 'Points needing more detail'));
@@ -897,16 +966,16 @@
 
   /* ---------- Feedback on one point ---------- */
   const SYSTEM_ITEM =
-    'You are a decision-support advisor: concise and demanding. ' +
-    'The user fills in a pros/cons board (negative, neutral, positive columns). A point may have a reply that softens or reinforces it ' +
-    'and moves it to another column. Evaluate ONLY the point marked (POINT TO EVALUATE), taking into account the project description, the decision to make and the other points: ' +
-    'is it precise, factual and usable for the analysis? Is the reply (if any) convincing, and is the column change justified? ' +
+    'You are a decision-support advisor: concise and demanding. ' + BOARD_EXPLANATION +
+    'Evaluate ONLY the point marked (POINT TO EVALUATE), taking into account the project description, the decision to make, the option names and the other points: ' +
+    'is it precise, factual and usable for the analysis? Is it placed under the right option? Is the reply (if any) convincing, and is the column change justified? ' +
+    'Refer to the options by their names. ' +
     'Answer in English, ONLY with a valid JSON object with exactly these keys: ' +
     '"clarity" ("clear" | "needs work"), ' +
     '"feedback" (2 to 3 concrete sentences), ' +
     '"rewording" (a more precise version of the point, or null if unnecessary), ' +
-    '"suggested_reply" (a way to reply to or mitigate the point, or null if unnecessary), ' +
-    '"suggested_column" ("neg" | "neu" | "pos": the most accurate final column, or null if the current choice is consistent).';
+    '"suggested_reply" (a way to reply to or qualify the point, or null if unnecessary), ' +
+    '"suggested_column" ("left" | "neutral" | "right": the most accurate final column once the reply is taken into account, or null if the current choice is consistent).';
 
   $('#edAi').addEventListener('click', async () => {
     const btn = $('#edAi');
@@ -964,13 +1033,13 @@
       nodes.push(h('div', { class: 'sugg' }, h('b', {}, 'Suggested reply'), h('p', {}, str(d.suggested_reply)),
         h('button', { class: 'btn tiny', type: 'button', onclick: () => { $('#edReply').value = str(d.suggested_reply); toast('Reply filled in'); } }, 'Use it')));
     }
-    const sc = IDX[d.suggested_column] !== undefined ? d.suggested_column : null;
+    const sc = colFromAnswer(d.suggested_column);
     if (sc && sc !== (ed.to || ed.column)) {
-      nodes.push(h('div', { class: 'sugg' }, h('b', {}, 'Suggested final column: ' + colShort(sc)),
+      nodes.push(h('div', { class: 'sugg' }, h('b', {}, 'Suggested final column: ' + colName(sc)),
         h('button', {
           class: 'btn tiny', type: 'button',
           onclick: () => { syncDraft(); ed.to = sc === ed.column ? null : sc; renderEditorControls(); },
-        }, sc === ed.column ? 'No move needed' : 'Move to ' + colShort(sc) + ' after the reply')));
+        }, sc === ed.column ? 'No move needed' : 'Move to “' + colName(sc) + '” after the reply')));
     }
     out.replaceChildren(...nodes);
   }

@@ -1,4 +1,4 @@
-const CACHE = 'pour-contre-ia-v2';
+const CACHE = 'pour-contre-ia-v3';
 const SHELL = [
   './',
   'index.html',

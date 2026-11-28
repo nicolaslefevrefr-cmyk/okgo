@@ -1,7 +1,7 @@
 {
   "name": "Pros / Cons AI",
   "short_name": "Pros/Cons AI",
-  "description": "Lay out the negative, neutral and positive points of a project, reply to them, and get an LLM's opinion.",
+  "description": "Compare two options by placing arguments under each, reply to them, and get an LLM's opinion.",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
