@@ -1,0 +1,24 @@
+{
+  "name": "Pros / Cons AI",
+  "short_name": "Pros/Cons AI",
+  "description": "Lay out the negative, neutral and positive points of a project, reply to them, and get an LLM's opinion.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#f7f6f2",
+  "theme_color": "#f7f6f2",
+  "icons": [
+    {
+      "src": "icons/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "icons/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}

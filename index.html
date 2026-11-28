@@ -1,0 +1,172 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Pros / Cons AI</title>
+<meta name="theme-color" content="#f7f6f2">
+<!--PWA:START-->
+<link rel="manifest" href="manifest.json">
+<link rel="icon" href="icons/icon-192.png">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<!--PWA:END-->
+<link rel="stylesheet" href="css/style.css">
+</head>
+<body>
+
+<header class="appbar">
+  <button id="menuBtn" class="icon-btn" aria-label="Open menu" aria-expanded="false">
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>
+  </button>
+  <h1 id="appTitle">Pros / Cons</h1>
+  <button id="aiBtn" class="icon-btn ai-btn" aria-label="AI analysis" aria-expanded="false">
+    <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M11 3l1.9 5.1L18 10l-5.1 1.9L11 17l-1.9-5.1L4 10l5.1-1.9L11 3z"/><path d="M18.5 15.5l.8 2.2 2.2.8-2.2.8-.8 2.2-.8-2.2-2.2-.8 2.2-.8.8-2.2z"/></svg>
+  </button>
+  <!--PWA:START--><button id="installBtn" class="install-btn" hidden>Install</button><!--PWA:END-->
+</header>
+
+<main class="scroller" id="scroller">
+  <div class="board" id="board"></div>
+</main>
+
+<div class="overlay" id="overlay" hidden></div>
+
+<!-- Menu (left): project, AI assistant, files -->
+<aside class="drawer" id="drawer" aria-hidden="true" aria-label="Project menu">
+  <div class="drawer-head">
+    <h2>Project</h2>
+    <button id="drawerClose" class="icon-btn" aria-label="Close menu">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+    </button>
+  </div>
+
+  <label class="field">
+    <span>Project title</span>
+    <input id="titleInput" type="text" maxlength="120" placeholder="Project name">
+  </label>
+
+  <label class="field">
+    <span>Description <em>(used by the AI)</em></span>
+    <textarea id="descInput" rows="4" placeholder="What is this project about? Background, goals, constraints, stakeholders…"></textarea>
+  </label>
+
+  <label class="field">
+    <span>Decision and options <em>(used by the AI)</em></span>
+    <textarea id="contextInput" rows="3" placeholder="e.g. Should we move to 2 remote days per week from January? Options: status quo, 2 days, 3 days."></textarea>
+  </label>
+
+  <section>
+    <h3>AI assistant</h3>
+    <label class="field">
+      <span>Provider</span>
+      <select id="aiProvider"></select>
+    </label>
+    <label class="field">
+      <span>API key</span>
+      <input id="aiKey" type="password" autocomplete="off" spellcheck="false" placeholder="Paste your key here">
+    </label>
+    <p class="hint" id="aiKeyHint"></p>
+    <label class="field">
+      <span>Model</span>
+      <input id="aiModel" type="text" list="aiModels" autocomplete="off" spellcheck="false">
+      <datalist id="aiModels"></datalist>
+    </label>
+    <label class="field" id="aiBaseField" hidden>
+      <span>API URL (OpenAI-compatible)</span>
+      <input id="aiBase" type="text" autocomplete="off" spellcheck="false" placeholder="https://…/v1">
+    </label>
+    <label class="check"><input type="checkbox" id="aiRemember"> Remember the key in this browser</label>
+    <div class="btn-row">
+      <button id="aiList" type="button" class="btn">List models</button>
+      <button id="aiTest" type="button" class="btn">Test</button>
+    </div>
+    <p class="hint">The key stays in this browser and is only sent to the provider you chose; it is never included in the JSON export. During an analysis, the content of the board is sent to that provider. On free plans, conversations may be used to improve the models: avoid confidential or personal data.</p>
+  </section>
+
+  <section>
+    <h3>File</h3>
+    <button id="exportBtn" class="btn">Export as JSON</button>
+    <button id="importBtn" class="btn">Import a JSON file</button>
+  </section>
+
+  <section>
+    <h3>Balance</h3>
+    <div id="summary" class="summary"></div>
+    <p class="hint">Number of points per column: initial → after replies.</p>
+  </section>
+
+  <section>
+    <h3>Data</h3>
+    <button id="sampleBtn" class="btn">Load an example</button>
+    <button id="clearBtn" class="btn danger">Clear everything</button>
+  </section>
+
+  <p class="hint">Saved automatically in this browser. Export as JSON to keep or share your work (analysis included).</p>
+</aside>
+
+<!-- AI analysis (right) -->
+<aside class="drawer right" id="aiPanel" aria-hidden="true" aria-label="AI analysis">
+  <div class="drawer-head">
+    <h2>AI analysis</h2>
+    <button id="aiPanelClose" class="icon-btn" aria-label="Close analysis">
+      <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+    </button>
+  </div>
+  <div id="aiBody"></div>
+</aside>
+
+<dialog id="editor">
+  <form id="editorForm" novalidate>
+    <header class="ed-head">
+      <h2 id="editorTitle">Point</h2>
+      <button type="button" id="edClose" class="icon-btn" aria-label="Close">
+        <svg width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M6 6l12 12M18 6L6 18"/></svg>
+      </button>
+    </header>
+
+    <div id="edHint" class="note" hidden></div>
+
+    <label class="field">
+      <span>Point</span>
+      <textarea id="edText" rows="2" placeholder="e.g. High implementation cost"></textarea>
+    </label>
+
+    <div class="field">
+      <span>Column</span>
+      <div class="seg" id="edCol" role="radiogroup" aria-label="Origin column"></div>
+    </div>
+
+    <label class="field">
+      <span>Reply <em>(optional)</em></span>
+      <textarea id="edReply" rows="3" placeholder="e.g. Mitigated if we negotiate an annual contract"></textarea>
+    </label>
+
+    <div class="field">
+      <span>After the reply, the point becomes…</span>
+      <div class="seg" id="edTo" role="radiogroup" aria-label="Destination column"></div>
+    </div>
+
+    <div class="ai-box">
+      <button type="button" id="edAi" class="btn ghost">✨ AI feedback on this point</button>
+      <div id="edAiOut" class="ai-out" hidden></div>
+    </div>
+
+    <footer class="ed-foot">
+      <button type="button" id="edDelete" class="btn danger small">Delete</button>
+      <span class="spacer"></span>
+      <div class="mover" aria-label="Row position">
+        <button type="button" id="edUp" class="icon-btn" aria-label="Move row up">↑</button>
+        <span id="edPos">1/1</span>
+        <button type="button" id="edDown" class="icon-btn" aria-label="Move row down">↓</button>
+      </div>
+      <button type="submit" class="btn primary small">Save</button>
+    </footer>
+  </form>
+</dialog>
+
+<div class="toast" id="toast" role="status" aria-live="polite"></div>
+<input type="file" id="fileInput" accept="application/json,.json" hidden>
+
+<script src="js/app.js"></script>
+</body>
+</html>
